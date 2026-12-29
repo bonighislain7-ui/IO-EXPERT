@@ -1,0 +1,1302 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Filet de sécurité global : refus par défaut
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Primitives réutilisables (Zero-Trust / ABAC + RBAC par établissement)
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(key) {
+      return key is string && key.size() >= 3 && key.size() <= 160 && key.matches('^[^/\\s]+@[^/\\s]+\\.[^/\\s]+$');
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptStr(val, maxLen) {
+      return val == null || (val is string && val.size() <= maxLen);
+    }
+
+    function isOptId(val) {
+      return val == null || isValidId(val);
+    }
+
+    function isNumRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isOptNumRange(val, minVal, maxVal) {
+      return val == null || isNumRange(val, minVal, maxVal);
+    }
+
+    function authEmailLower() {
+      return request.auth.token.email != null ? request.auth.token.email.lower() : '';
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified() && authEmailLower() == 'bonighislain7@gmail.com';
+    }
+
+    function uidAuthzPath() {
+      return /databases/$(database)/documents/user_authorizations/$(request.auth.uid);
+    }
+
+    function emailAuthzPath() {
+      return /databases/$(database)/documents/email_authorizations/$(authEmailLower());
+    }
+
+    function hasUidAuthz() {
+      return isSignedIn() && exists(uidAuthzPath());
+    }
+
+    function hasEmailAuthz() {
+      return isVerified() && authEmailLower() != '' && exists(emailAuthzPath());
+    }
+
+    function myAuthz() {
+      return hasUidAuthz()
+        ? get(uidAuthzPath()).data
+        : get(emailAuthzPath()).data;
+    }
+
+    function hasActiveAuthz() {
+      return (hasUidAuthz() || hasEmailAuthz())
+        && myAuthz().deleted_at == null
+        && myAuthz().is_active == true;
+    }
+
+    function isNationalAdmin() {
+      return isBootstrapAdmin()
+        || (hasActiveAuthz() && myAuthz().role == 'national_admin');
+    }
+
+    function hasAdminPerm(perm) {
+      return isBootstrapAdmin()
+        || (isNationalAdmin() && perm in myAuthz().permissions);
+    }
+
+    function estDrena(estId) {
+      return get(/databases/$(database)/documents/establishments/$(estId)).data.drena;
+    }
+
+    function studentEstId(studentId) {
+      return get(/databases/$(database)/documents/students/$(studentId)).data.establishment_id;
+    }
+
+    function interviewEstId(interviewId) {
+      return get(/databases/$(database)/documents/interviews/$(interviewId)).data.establishment_id;
+    }
+
+    function canReadEstDoc(estId, estDrenaValue) {
+      return isBootstrapAdmin()
+        || hasAdminPerm('supervision_nationale')
+        || (hasAdminPerm('supervision_drena') && estDrenaValue in myAuthz().supervised_drenas)
+        || (hasActiveAuthz() && estId in myAuthz().assigned_establishment_ids);
+    }
+
+    function canManageEstDoc(estId, estDrenaValue) {
+      return isBootstrapAdmin()
+        || (hasAdminPerm('gestion_etablissements')
+            && (hasAdminPerm('supervision_nationale')
+                || estId in myAuthz().assigned_establishment_ids
+                || (hasAdminPerm('supervision_drena') && estDrenaValue in myAuthz().supervised_drenas)));
+    }
+
+    function canReadEst(estId) {
+      return isBootstrapAdmin()
+        || (hasAdminPerm('supervision_nationale') && (hasAdminPerm('consultation_eleves') || hasAdminPerm('edition_donnees')))
+        || (hasActiveAuthz() && isValidId(estId) && estId in myAuthz().assigned_establishment_ids)
+        || (hasAdminPerm('supervision_drena')
+            && (hasAdminPerm('consultation_eleves') || hasAdminPerm('edition_donnees'))
+            && isValidId(estId)
+            && estDrena(estId) in myAuthz().supervised_drenas);
+    }
+
+    function canWriteEst(estId) {
+      return isBootstrapAdmin()
+        || (hasActiveAuthz()
+            && myAuthz().role == 'inspector'
+            && myAuthz().can_edit_students == true
+            && isValidId(estId)
+            && estId in myAuthz().assigned_establishment_ids)
+        || (hasAdminPerm('edition_donnees')
+            && isValidId(estId)
+            && (hasAdminPerm('supervision_nationale')
+                || estId in myAuthz().assigned_establishment_ids
+                || (hasAdminPerm('supervision_drena') && estDrena(estId) in myAuthz().supervised_drenas)));
+    }
+
+    function academicYearExists(yearId) {
+      return isValidId(yearId)
+        && exists(/databases/$(database)/documents/academic_years/$(yearId));
+    }
+
+    function ownsParent(collectionName, parentId) {
+      return isValidId(parentId)
+        && get(/databases/$(database)/documents/$(collectionName)/$(parentId)).data.owner_id == request.auth.uid;
+    }
+
+    function hasValidServerTimestampsOnCreate(data) {
+      return data.server_created_at == request.time
+        && data.server_updated_at == request.time;
+    }
+
+    function hasValidServerTimestampsOnUpdate() {
+      return incoming().server_created_at == existing().server_created_at
+        && incoming().server_updated_at == request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // Blueprints de validation (aucun existing()/diff() ici)
+    // -------------------------------------------------------------------------
+    function isValidProfile(data) {
+      return data.owner_id == request.auth.uid
+        && data.id == request.auth.uid
+        && isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isStr(data.email, 3, 160)
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && isStr(data.first_name, 0, 120)
+        && isStr(data.last_name, 0, 120)
+        && isStr(data.matricule, 0, 64)
+        && isStr(data.phone, 0, 40)
+        && isStr(data.title, 0, 120)
+        && isStr(data.drena, 0, 120)
+        && isStr(data.cio_antenna, 0, 160)
+        && isStr(data.timezone, 0, 64)
+        && isStr(data.currency, 0, 16)
+        && isStr(data.avatar_url, 0, 200000)
+        && isStr(data.professional_notes, 0, 10000)
+        && data.role in ['inspector', 'national_admin']
+        && data.onboarding_completed is bool
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidUserAuthorization(data, checkIdFormat) {
+      return (!checkIdFormat || isValidId(data.id))
+        && isValidId(data.owner_id)
+        && isOptId(data.user_id)
+        && isStr(data.email, 3, 160)
+        && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
+        && isStr(data.display_name, 0, 160)
+        && data.role in ['inspector', 'national_admin']
+        && data.assigned_establishment_ids is list
+        && data.assigned_establishment_ids.size() <= 50
+        && (data.role != 'inspector' || data.assigned_establishment_ids.size() <= 1)
+        && data.supervised_drenas is list
+        && data.supervised_drenas.size() <= 45
+        && data.permissions is list
+        && data.permissions.size() <= 10
+        && data.can_edit_students is bool
+        && data.is_active is bool
+        && isStr(data.granted_by, 0, 160)
+        && isStr(data.notes, 0, 2000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidAcademicYear(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isStr(data.label, 4, 32)
+        && isStr(data.start_date, 0, 32)
+        && isStr(data.end_date, 0, 32)
+        && data.period_type in ['trimestres', 'semestres']
+        && data.is_active is bool
+        && data.is_archived is bool
+        && isStr(data.notes, 0, 4000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidEstablishment(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isStr(data.name, 1, 200)
+        && isStr(data.code, 0, 64)
+        && isStr(data.drena, 1, 120)
+        && isStr(data.city, 0, 120)
+        && isStr(data.commune, 0, 120)
+        && data.establishment_type in [
+          'Lycée Moderne',
+          'Lycée Classique',
+          'Collège Moderne',
+          'Lycée Technique',
+          'Collège Privé',
+          'Lycée Privé',
+          'Centre de Formation Professionnelle',
+          'Autre'
+        ]
+        && data.sector in ['Public', 'Privé', 'Conventionné']
+        && isStr(data.principal_name, 0, 160)
+        && isStr(data.phone, 0, 40)
+        && isStr(data.email, 0, 160)
+        && isStr(data.address, 0, 300)
+        && isNumRange(data.capacity, 0, 100000)
+        && isStr(data.notes, 0, 4000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidSchoolClass(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isValidId(data.establishment_id)
+        && isValidId(data.academic_year_id)
+        && isStr(data.name, 1, 100)
+        && isStr(data.level, 1, 64)
+        && isStr(data.series, 0, 64)
+        && data.cycle in ['Premier cycle', 'Second cycle', 'Technique et Professionnel']
+        && isNumRange(data.capacity, 0, 500)
+        && isNumRange(data.boys_count, 0, 500)
+        && isNumRange(data.girls_count, 0, 500)
+        && isStr(data.homeroom_teacher, 0, 160)
+        && isStr(data.notes, 0, 4000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isValidId(data.establishment_id)
+        && isOptId(data.class_id)
+        && isOptId(data.academic_year_id)
+        && isStr(data.matricule, 1, 64)
+        && isStr(data.last_name, 1, 120)
+        && isStr(data.first_name, 1, 120)
+        && data.gender in ['F', 'M']
+        && isStr(data.birth_date, 0, 32)
+        && isStr(data.birth_place, 0, 160)
+        && isStr(data.nationality, 0, 80)
+        && data.enrollment_status in ['Actif', 'Transféré', 'Réorienté', 'Abandon', 'Diplômé']
+        && data.repeating_grade is bool
+        && data.scholarship_holder is bool
+        && isStr(data.health_accessibility_notes, 0, 12000)
+        && isStr(data.general_notes, 0, 6000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidGuardian(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && (!('establishment_id' in data) || isOptId(data.establishment_id))
+        && isValidId(data.student_id)
+        && isStr(data.full_name, 1, 180)
+        && isStr(data.relationship, 0, 80)
+        && isStr(data.phone, 0, 40)
+        && isStr(data.secondary_phone, 0, 40)
+        && isStr(data.email, 0, 160)
+        && isStr(data.profession, 0, 120)
+        && isStr(data.address, 0, 300)
+        && data.is_primary is bool
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidSchoolResult(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && (!('establishment_id' in data) || isOptId(data.establishment_id))
+        && isValidId(data.student_id)
+        && isValidId(data.academic_year_id)
+        && isStr(data.period_label, 1, 80)
+        && isStr(data.subject, 0, 120)
+        && isOptNumRange(data.score, 0, 20)
+        && isOptNumRange(data.general_average, 0, 20)
+        && isOptNumRange(data.rank_in_class, 1, 500)
+        && isStr(data.appreciation, 0, 500)
+        && isStr(data.council_observation, 0, 2000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidStudentProject(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && (!('establishment_id' in data) || isOptId(data.establishment_id))
+        && isValidId(data.student_id)
+        && isStr(data.title, 1, 200)
+        && isStr(data.target_sector, 0, 160)
+        && isStr(data.target_occupation, 0, 160)
+        && isStr(data.target_training, 0, 200)
+        && isStr(data.motivations, 0, 4000)
+        && isStr(data.strengths, 0, 4000)
+        && isStr(data.constraints, 0, 4000)
+        && data.status in ['En exploration', 'En consolidation', 'Validé', 'Révisé']
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidInterview(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isValidId(data.establishment_id)
+        && isValidId(data.academic_year_id)
+        && isOptId(data.student_id)
+        && isOptId(data.class_id)
+        && data.interview_type in ['Individuel', 'Collectif', 'Parents', 'Téléphonique']
+        && isStr(data.interview_date, 0, 32)
+        && isOptNumRange(data.duration_minutes, 0, 600)
+        && isStr(data.theme, 1, 240)
+        && isStr(data.summary, 0, 10000)
+        && isStr(data.confidential_notes, 0, 24000)
+        && isStr(data.recommendations, 0, 6000)
+        && data.is_confidential is bool
+        && data.follow_up_required is bool
+        && data.status in ['Planifié', 'Réalisé', 'Reporté', 'Annulé']
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidInterviewFollowup(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && (!('establishment_id' in data) || isOptId(data.establishment_id))
+        && isValidId(data.interview_id)
+        && isStr(data.followup_date, 0, 32)
+        && isStr(data.action_taken, 1, 2000)
+        && isStr(data.outcome, 0, 2000)
+        && isStr(data.next_due_date, 0, 32)
+        && data.is_resolved is bool
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidOrientationChoice(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && (!('establishment_id' in data) || isOptId(data.establishment_id))
+        && isValidId(data.student_id)
+        && isValidId(data.academic_year_id)
+        && isNumRange(data.choice_rank, 1, 5)
+        && isStr(data.target_track, 0, 160)
+        && isStr(data.target_series_or_program, 1, 200)
+        && isStr(data.target_establishment_name, 0, 200)
+        && isStr(data.student_motivation, 0, 4000)
+        && isStr(data.family_opinion, 0, 2000)
+        && data.status in ['Soumis', 'Retenu', 'Non retenu', 'Modifié']
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidOrientationDecision(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && (!('establishment_id' in data) || isOptId(data.establishment_id))
+        && isValidId(data.student_id)
+        && isValidId(data.academic_year_id)
+        && data.decision_stage in ['Recommandation Inspecteur', 'Proposition Conseil', 'Décision officielle']
+        && isStr(data.proposed_track, 0, 160)
+        && isStr(data.proposed_series_or_program, 1, 200)
+        && data.decision_type in ['Passage / Orientation', 'Redoublement', 'Réorientation', 'Admission filière', 'Refus / Recours']
+        && data.decision_status in ['En attente', 'Validée', 'Rejetée', 'En recours']
+        && isStr(data.rationale, 0, 4000)
+        && isOptNumRange(data.average_snapshot, 0, 20)
+        && isStr(data.authority_reference, 0, 120)
+        && isStr(data.decision_date, 0, 32)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidAssignment(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && (!('establishment_id' in data) || isOptId(data.establishment_id))
+        && isValidId(data.student_id)
+        && isValidId(data.academic_year_id)
+        && isOptId(data.decision_id)
+        && isStr(data.assigned_establishment, 1, 200)
+        && isStr(data.assigned_drena, 0, 120)
+        && isStr(data.assigned_track_series, 0, 200)
+        && data.assignment_status in ['En attente', 'Affecté', 'Confirmé', 'Refusé / Recours', 'Reporté']
+        && isStr(data.assignment_reference, 0, 120)
+        && isStr(data.assignment_date, 0, 32)
+        && data.registration_confirmed is bool
+        && isStr(data.notes, 0, 4000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidReorientation(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && (!('establishment_id' in data) || isOptId(data.establishment_id))
+        && isValidId(data.student_id)
+        && isValidId(data.academic_year_id)
+        && isStr(data.current_track_series, 0, 200)
+        && isStr(data.requested_track_series, 1, 200)
+        && data.reason_category in ['Difficultés académiques', 'Changement de projet', 'Santé / Social', 'Éloignement géographique', 'Autre']
+        && isStr(data.justification, 0, 4000)
+        && data.requested_by in ['Élève / Famille', 'Conseil de classe', 'Inspecteur']
+        && isStr(data.request_date, 0, 32)
+        && data.status in ['En étude', 'Approuvée', 'Refusée', 'Complément requis']
+        && isStr(data.commission_feedback, 0, 4000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidOccupation(data) {
+      return data.owner_id == request.auth.uid
+        && isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isStr(data.title, 1, 200)
+        && isStr(data.sector, 0, 120)
+        && isStr(data.description, 0, 4000)
+        && isStr(data.required_level, 0, 160)
+        && isStr(data.recommended_series, 0, 200)
+        && isStr(data.key_skills, 0, 2000)
+        && isStr(data.outlook_ci, 0, 3000)
+        && isStr(data.salary_range_fcfa, 0, 120)
+        && data.is_priority_sector is bool
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidTrainingProgram(data) {
+      return data.owner_id == request.auth.uid
+        && isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isStr(data.program_name, 1, 200)
+        && data.program_type in ['Secondaire général', 'Technique', 'Professionnel (CAP/BT)', 'BTS / Supérieur', 'Licence / Master', 'Grande école / Concours']
+        && isStr(data.sector, 0, 120)
+        && isStr(data.institution_name, 1, 200)
+        && data.institution_sector in ['Public', 'Privé', 'Conventionné']
+        && isStr(data.city_drena, 0, 160)
+        && isStr(data.entry_requirements, 0, 1000)
+        && isNumRange(data.duration_years, 0.5, 12)
+        && isOptNumRange(data.estimated_cost_fcfa, 0, 50000000)
+        && isStr(data.career_outcomes, 0, 3000)
+        && isStr(data.website_or_contact, 0, 200)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidActivity(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isValidId(data.academic_year_id)
+        && isOptId(data.establishment_id)
+        && data.activity_type in ['Réunion', 'Séance d\u2019information', 'Conférence', 'Journée carrières', 'Intervention en classe', 'Atelier projet', 'Commission d\u2019orientation', 'Visite d\u2019établissement', 'Autre']
+        && isStr(data.title, 1, 240)
+        && isStr(data.activity_date, 0, 32)
+        && isStr(data.start_time, 0, 16)
+        && isOptNumRange(data.duration_minutes, 0, 1440)
+        && isStr(data.location, 0, 200)
+        && isStr(data.target_audience, 0, 200)
+        && isNumRange(data.participants_count, 0, 100000)
+        && isOptNumRange(data.girls_count, 0, 100000)
+        && isOptNumRange(data.boys_count, 0, 100000)
+        && isStr(data.objectives, 0, 4000)
+        && isStr(data.summary, 0, 10000)
+        && isStr(data.outcomes, 0, 4000)
+        && isStr(data.recommendations, 0, 4000)
+        && data.status in ['Planifiée', 'Réalisée', 'Reportée', 'Annulée']
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidReport(data) {
+      return isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isValidId(data.academic_year_id)
+        && isOptId(data.establishment_id)
+        && data.report_type in ['rentree', 'diagnostic', 'entretiens', 'suivi_eleves', 'activites_info', 'journees_carrieres', 'orientation', 'affectations', 'trimestriel', 'annuel']
+        && isStr(data.template_id, 1, 128)
+        && isStr(data.title, 1, 240)
+        && isStr(data.period_label, 0, 120)
+        && isStr(data.reference_number, 0, 120)
+        && data.status in ['Brouillon', 'En révision', 'Validé', 'Archivé']
+        && isStr(data.header_json, 2, 8000)
+        && isStr(data.sections_json, 2, 250000)
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidReportTemplate(data) {
+      return data.owner_id == request.auth.uid
+        && isValidId(data.id)
+        && isValidId(data.owner_id)
+        && data.base_report_type in ['rentree', 'diagnostic', 'entretiens', 'suivi_eleves', 'activites_info', 'journees_carrieres', 'orientation', 'affectations', 'trimestriel', 'annuel']
+        && isStr(data.name, 1, 200)
+        && isStr(data.description, 0, 1000)
+        && isStr(data.default_title, 1, 240)
+        && isStr(data.default_period, 0, 120)
+        && isStr(data.sections_outline_json, 2, 40000)
+        && isStr(data.default_header_note, 0, 2000)
+        && data.is_favorite is bool
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    function isValidDocument(data) {
+      return data.owner_id == request.auth.uid
+        && isValidId(data.id)
+        && isValidId(data.owner_id)
+        && isStr(data.title, 1, 240)
+        && isStr(data.reference_code, 0, 120)
+        && data.category in ['Circulaire / Décret', 'Guide d\u2019orientation', 'Référentiel métiers', 'Procès-verbal / CR', 'Statistiques / Étude', 'Filières & Écoles', 'Autre']
+        && data.source_type in ['officiel', 'importe', 'note_service']
+        && isStr(data.issuer, 0, 200)
+        && isStr(data.publication_year, 0, 16)
+        && isStr(data.file_name, 0, 240)
+        && data.file_format in ['pdf', 'docx', 'txt', 'md']
+        && isNumRange(data.file_size_bytes, 0, 50000000)
+        && isNumRange(data.page_count, 0, 5000)
+        && isNumRange(data.chunk_count, 0, 20000)
+        && isStr(data.summary, 0, 4000)
+        && isStr(data.tags, 0, 400)
+        && data.is_indexed is bool
+        && data.has_embeddings is bool
+        && isStr(data.created_at, 1, 40)
+        && isStr(data.updated_at, 1, 40)
+        && isOptStr(data.deleted_at, 40)
+        && data.server_created_at is timestamp
+        && data.server_updated_at is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Règles par collection
+    // -------------------------------------------------------------------------
+    match /profiles/{profileId} {
+      allow get: if isSignedIn()
+        && isValidId(profileId)
+        && (profileId == request.auth.uid || isNationalAdmin());
+      allow list: if isNationalAdmin();
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(profileId)
+        && profileId == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'email', 'first_name', 'last_name', 'matricule', 'phone', 'title', 'drena', 'cio_antenna', 'timezone', 'currency', 'avatar_url', 'professional_notes', 'role', 'onboarding_completed', 'created_at', 'updated_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'email', 'first_name', 'last_name', 'matricule', 'phone', 'title', 'drena', 'cio_antenna', 'timezone', 'currency', 'avatar_url', 'professional_notes', 'role', 'onboarding_completed', 'created_at', 'updated_at', 'server_created_at', 'server_updated_at'])
+        && isValidProfile(incoming())
+        && (incoming().role == 'inspector' || isBootstrapAdmin())
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(profileId)
+        && profileId == request.auth.uid
+        && isValidProfile(incoming())
+        && existing().owner_id == request.auth.uid
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && (incoming().role == existing().role || isBootstrapAdmin())
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'first_name', 'last_name', 'matricule', 'phone', 'title', 'drena', 'cio_antenna', 'timezone', 'currency', 'avatar_url', 'professional_notes', 'role', 'onboarding_completed', 'updated_at', 'server_updated_at']);
+      allow delete: if false;
+    }
+
+    match /user_authorizations/{authzId} {
+      allow get: if isSignedIn()
+        && isValidId(authzId)
+        && (authzId == request.auth.uid
+            || existing().user_id == request.auth.uid
+            || (isVerified() && existing().email == authEmailLower())
+            || hasAdminPerm('gestion_affectations')
+            || hasAdminPerm('gestion_administrateurs')
+            || isBootstrapAdmin());
+      allow list: if isBootstrapAdmin()
+        || hasAdminPerm('gestion_affectations')
+        || hasAdminPerm('gestion_administrateurs')
+        || (isSignedIn() && existing().user_id == request.auth.uid)
+        || (isVerified() && existing().email == authEmailLower());
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(authzId)
+        && incoming().id == authzId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'user_id', 'email', 'display_name', 'role', 'assigned_establishment_ids', 'supervised_drenas', 'permissions', 'can_edit_students', 'is_active', 'granted_by', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'user_id', 'email', 'display_name', 'role', 'assigned_establishment_ids', 'supervised_drenas', 'permissions', 'can_edit_students', 'is_active', 'granted_by', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidUserAuthorization(incoming(), true)
+        && hasValidServerTimestampsOnCreate(incoming())
+        && (isBootstrapAdmin() || hasAdminPerm('gestion_affectations') || hasAdminPerm('gestion_administrateurs'))
+        && (incoming().role != 'national_admin' || isBootstrapAdmin() || hasAdminPerm('gestion_administrateurs'));
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(authzId)
+        && isValidUserAuthorization(incoming(), true)
+        && incoming().id == existing().id
+        && incoming().owner_id == existing().owner_id
+        && hasValidServerTimestampsOnUpdate()
+        && (isBootstrapAdmin() || existing().email != 'bonighislain7@gmail.com')
+        && (isBootstrapAdmin() || hasAdminPerm('gestion_affectations') || hasAdminPerm('gestion_administrateurs'))
+        && ((incoming().role != 'national_admin' && existing().role != 'national_admin') || isBootstrapAdmin() || hasAdminPerm('gestion_administrateurs'))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['user_id', 'email', 'display_name', 'role', 'assigned_establishment_ids', 'supervised_drenas', 'permissions', 'can_edit_students', 'is_active', 'granted_by', 'notes', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn()
+        && isVerified()
+        && isValidId(authzId)
+        && (isBootstrapAdmin() || existing().email != 'bonighislain7@gmail.com')
+        && (isBootstrapAdmin() || hasAdminPerm('gestion_administrateurs'));
+    }
+
+    match /email_authorizations/{emailKey} {
+      allow get: if isSignedIn()
+        && isValidEmailKey(emailKey)
+        && ((isVerified() && emailKey == authEmailLower())
+            || hasAdminPerm('gestion_affectations')
+            || hasAdminPerm('gestion_administrateurs')
+            || isBootstrapAdmin());
+      allow list: if isBootstrapAdmin()
+        || hasAdminPerm('gestion_affectations')
+        || hasAdminPerm('gestion_administrateurs')
+        || (isVerified() && existing().email == authEmailLower());
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidEmailKey(emailKey)
+        && incoming().email == emailKey
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'user_id', 'email', 'display_name', 'role', 'assigned_establishment_ids', 'supervised_drenas', 'permissions', 'can_edit_students', 'is_active', 'granted_by', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'user_id', 'email', 'display_name', 'role', 'assigned_establishment_ids', 'supervised_drenas', 'permissions', 'can_edit_students', 'is_active', 'granted_by', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidUserAuthorization(incoming(), false)
+        && hasValidServerTimestampsOnCreate(incoming())
+        && (isBootstrapAdmin() || hasAdminPerm('gestion_affectations') || hasAdminPerm('gestion_administrateurs'))
+        && (incoming().role != 'national_admin' || isBootstrapAdmin() || hasAdminPerm('gestion_administrateurs'));
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidEmailKey(emailKey)
+        && isValidUserAuthorization(incoming(), false)
+        && incoming().email == existing().email
+        && incoming().owner_id == existing().owner_id
+        && hasValidServerTimestampsOnUpdate()
+        && (isBootstrapAdmin() || existing().email != 'bonighislain7@gmail.com')
+        && (isBootstrapAdmin() || hasAdminPerm('gestion_affectations') || hasAdminPerm('gestion_administrateurs'))
+        && ((incoming().role != 'national_admin' && existing().role != 'national_admin') || isBootstrapAdmin() || hasAdminPerm('gestion_administrateurs'))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['id', 'user_id', 'display_name', 'role', 'assigned_establishment_ids', 'supervised_drenas', 'permissions', 'can_edit_students', 'is_active', 'granted_by', 'notes', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn()
+        && isVerified()
+        && isValidEmailKey(emailKey)
+        && (isBootstrapAdmin() || existing().email != 'bonighislain7@gmail.com')
+        && (isBootstrapAdmin() || hasAdminPerm('gestion_administrateurs'));
+    }
+
+    match /academic_years/{yearId} {
+      allow get: if isSignedIn() && isValidId(yearId) && (existing().owner_id == request.auth.uid || hasActiveAuthz() || isNationalAdmin());
+      allow list: if isSignedIn() && (existing().owner_id == request.auth.uid || isNationalAdmin());
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(yearId)
+        && incoming().id == yearId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'label', 'start_date', 'end_date', 'period_type', 'is_active', 'is_archived', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'label', 'start_date', 'end_date', 'period_type', 'is_active', 'is_archived', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidAcademicYear(incoming())
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(yearId)
+        && isValidAcademicYear(incoming())
+        && existing().owner_id == request.auth.uid
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'start_date', 'end_date', 'period_type', 'is_active', 'is_archived', 'notes', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(yearId) && existing().owner_id == request.auth.uid;
+    }
+
+    match /establishments/{establishmentId} {
+      allow get: if isSignedIn() && isValidId(establishmentId) && canReadEstDoc(establishmentId, existing().drena);
+      allow list: if isSignedIn() && canReadEstDoc(existing().id, existing().drena);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(establishmentId)
+        && incoming().id == establishmentId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'name', 'code', 'drena', 'city', 'commune', 'establishment_type', 'sector', 'principal_name', 'phone', 'email', 'address', 'capacity', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'name', 'code', 'drena', 'city', 'commune', 'establishment_type', 'sector', 'principal_name', 'phone', 'email', 'address', 'capacity', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidEstablishment(incoming())
+        && hasValidServerTimestampsOnCreate(incoming())
+        && canManageEstDoc(establishmentId, incoming().drena);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(establishmentId)
+        && isValidEstablishment(incoming())
+        && canManageEstDoc(establishmentId, existing().drena)
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'code', 'drena', 'city', 'commune', 'establishment_type', 'sector', 'principal_name', 'phone', 'email', 'address', 'capacity', 'notes', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(establishmentId) && canManageEstDoc(establishmentId, existing().drena);
+    }
+
+    match /classes/{classId} {
+      allow get: if isSignedIn() && isValidId(classId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(classId)
+        && incoming().id == classId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'academic_year_id', 'name', 'level', 'series', 'cycle', 'capacity', 'boys_count', 'girls_count', 'homeroom_teacher', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'academic_year_id', 'name', 'level', 'series', 'cycle', 'capacity', 'boys_count', 'girls_count', 'homeroom_teacher', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidSchoolClass(incoming())
+        && hasValidServerTimestampsOnCreate(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && academicYearExists(incoming().academic_year_id);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(classId)
+        && isValidSchoolClass(incoming())
+        && canWriteEst(existing().establishment_id)
+        && canWriteEst(incoming().establishment_id)
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'academic_year_id', 'name', 'level', 'series', 'cycle', 'capacity', 'boys_count', 'girls_count', 'homeroom_teacher', 'notes', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn() && isVerified() && isValidId(classId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /students/{studentId} {
+      allow get: if isSignedIn() && isValidId(studentId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(studentId)
+        && incoming().id == studentId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'class_id', 'academic_year_id', 'matricule', 'last_name', 'first_name', 'gender', 'birth_date', 'birth_place', 'nationality', 'enrollment_status', 'repeating_grade', 'scholarship_holder', 'health_accessibility_notes', 'general_notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'class_id', 'academic_year_id', 'matricule', 'last_name', 'first_name', 'gender', 'birth_date', 'birth_place', 'nationality', 'enrollment_status', 'repeating_grade', 'scholarship_holder', 'health_accessibility_notes', 'general_notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidStudent(incoming())
+        && hasValidServerTimestampsOnCreate(incoming())
+        && canWriteEst(incoming().establishment_id);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(studentId)
+        && isValidStudent(incoming())
+        && canWriteEst(existing().establishment_id)
+        && canWriteEst(incoming().establishment_id)
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'class_id', 'academic_year_id', 'matricule', 'last_name', 'first_name', 'gender', 'birth_date', 'birth_place', 'nationality', 'enrollment_status', 'repeating_grade', 'scholarship_holder', 'health_accessibility_notes', 'general_notes', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(studentId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /guardians/{guardianId} {
+      allow get: if isSignedIn() && isValidId(guardianId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(guardianId)
+        && incoming().id == guardianId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'student_id', 'full_name', 'relationship', 'phone', 'secondary_phone', 'email', 'profession', 'address', 'is_primary', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'student_id', 'full_name', 'relationship', 'phone', 'secondary_phone', 'email', 'profession', 'address', 'is_primary', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidGuardian(incoming())
+        && isValidId(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && canWriteEst(incoming().establishment_id)
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(guardianId)
+        && isValidGuardian(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && incoming().student_id == existing().student_id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'full_name', 'relationship', 'phone', 'secondary_phone', 'email', 'profession', 'address', 'is_primary', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(guardianId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /school_results/{resultId} {
+      allow get: if isSignedIn() && isValidId(resultId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(resultId)
+        && incoming().id == resultId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'period_label', 'subject', 'score', 'general_average', 'rank_in_class', 'appreciation', 'council_observation', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'period_label', 'subject', 'score', 'general_average', 'rank_in_class', 'appreciation', 'council_observation', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidSchoolResult(incoming())
+        && isValidId(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && canWriteEst(incoming().establishment_id)
+        && hasValidServerTimestampsOnCreate(incoming())
+        && academicYearExists(incoming().academic_year_id);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(resultId)
+        && isValidSchoolResult(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && incoming().student_id == existing().student_id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'academic_year_id', 'period_label', 'subject', 'score', 'general_average', 'rank_in_class', 'appreciation', 'council_observation', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn() && isVerified() && isValidId(resultId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /student_projects/{projectId} {
+      allow get: if isSignedIn() && isValidId(projectId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(projectId)
+        && incoming().id == projectId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'student_id', 'title', 'target_sector', 'target_occupation', 'target_training', 'motivations', 'strengths', 'constraints', 'status', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'student_id', 'title', 'target_sector', 'target_occupation', 'target_training', 'motivations', 'strengths', 'constraints', 'status', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidStudentProject(incoming())
+        && isValidId(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && canWriteEst(incoming().establishment_id)
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(projectId)
+        && isValidStudentProject(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && incoming().student_id == existing().student_id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'title', 'target_sector', 'target_occupation', 'target_training', 'motivations', 'strengths', 'constraints', 'status', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(projectId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /interviews/{interviewId} {
+      allow get: if isSignedIn() && isValidId(interviewId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(interviewId)
+        && incoming().id == interviewId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'academic_year_id', 'student_id', 'class_id', 'interview_type', 'interview_date', 'duration_minutes', 'theme', 'summary', 'confidential_notes', 'recommendations', 'is_confidential', 'follow_up_required', 'status', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'academic_year_id', 'student_id', 'class_id', 'interview_type', 'interview_date', 'duration_minutes', 'theme', 'summary', 'confidential_notes', 'recommendations', 'is_confidential', 'follow_up_required', 'status', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidInterview(incoming())
+        && hasValidServerTimestampsOnCreate(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && academicYearExists(incoming().academic_year_id);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(interviewId)
+        && isValidInterview(incoming())
+        && canWriteEst(existing().establishment_id)
+        && canWriteEst(incoming().establishment_id)
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && (existing().status != 'Annulé' || incoming().diff(existing()).affectedKeys().hasOnly(['deleted_at', 'updated_at', 'server_updated_at']))
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'academic_year_id', 'student_id', 'class_id', 'interview_type', 'interview_date', 'duration_minutes', 'theme', 'summary', 'confidential_notes', 'recommendations', 'is_confidential', 'follow_up_required', 'status', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn() && isVerified() && isValidId(interviewId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /interview_followups/{followupId} {
+      allow get: if isSignedIn() && isValidId(followupId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(followupId)
+        && incoming().id == followupId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'interview_id', 'followup_date', 'action_taken', 'outcome', 'next_due_date', 'is_resolved', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'interview_id', 'followup_date', 'action_taken', 'outcome', 'next_due_date', 'is_resolved', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidInterviewFollowup(incoming())
+        && isValidId(incoming().establishment_id)
+        && interviewEstId(incoming().interview_id) == incoming().establishment_id
+        && canWriteEst(incoming().establishment_id)
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(followupId)
+        && isValidInterviewFollowup(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && interviewEstId(incoming().interview_id) == incoming().establishment_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && incoming().interview_id == existing().interview_id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'followup_date', 'action_taken', 'outcome', 'next_due_date', 'is_resolved', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(followupId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /orientation_choices/{choiceId} {
+      allow get: if isSignedIn() && isValidId(choiceId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(choiceId)
+        && incoming().id == choiceId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'choice_rank', 'target_track', 'target_series_or_program', 'target_establishment_name', 'student_motivation', 'family_opinion', 'status', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'choice_rank', 'target_track', 'target_series_or_program', 'target_establishment_name', 'student_motivation', 'family_opinion', 'status', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidOrientationChoice(incoming())
+        && isValidId(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && canWriteEst(incoming().establishment_id)
+        && hasValidServerTimestampsOnCreate(incoming())
+        && academicYearExists(incoming().academic_year_id);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(choiceId)
+        && isValidOrientationChoice(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && incoming().student_id == existing().student_id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'academic_year_id', 'choice_rank', 'target_track', 'target_series_or_program', 'target_establishment_name', 'student_motivation', 'family_opinion', 'status', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn() && isVerified() && isValidId(choiceId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /orientation_decisions/{decisionId} {
+      allow get: if isSignedIn() && isValidId(decisionId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(decisionId)
+        && incoming().id == decisionId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'decision_stage', 'proposed_track', 'proposed_series_or_program', 'decision_type', 'decision_status', 'rationale', 'average_snapshot', 'authority_reference', 'decision_date', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'decision_stage', 'proposed_track', 'proposed_series_or_program', 'decision_type', 'decision_status', 'rationale', 'average_snapshot', 'authority_reference', 'decision_date', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidOrientationDecision(incoming())
+        && isValidId(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && canWriteEst(incoming().establishment_id)
+        && hasValidServerTimestampsOnCreate(incoming())
+        && academicYearExists(incoming().academic_year_id);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(decisionId)
+        && isValidOrientationDecision(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && incoming().student_id == existing().student_id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'academic_year_id', 'decision_stage', 'proposed_track', 'proposed_series_or_program', 'decision_type', 'decision_status', 'rationale', 'average_snapshot', 'authority_reference', 'decision_date', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn() && isVerified() && isValidId(decisionId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /assignments/{assignmentId} {
+      allow get: if isSignedIn() && isValidId(assignmentId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(assignmentId)
+        && incoming().id == assignmentId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'decision_id', 'assigned_establishment', 'assigned_drena', 'assigned_track_series', 'assignment_status', 'assignment_reference', 'assignment_date', 'registration_confirmed', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'decision_id', 'assigned_establishment', 'assigned_drena', 'assigned_track_series', 'assignment_status', 'assignment_reference', 'assignment_date', 'registration_confirmed', 'notes', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidAssignment(incoming())
+        && isValidId(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && canWriteEst(incoming().establishment_id)
+        && hasValidServerTimestampsOnCreate(incoming())
+        && academicYearExists(incoming().academic_year_id);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(assignmentId)
+        && isValidAssignment(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && incoming().student_id == existing().student_id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'academic_year_id', 'decision_id', 'assigned_establishment', 'assigned_drena', 'assigned_track_series', 'assignment_status', 'assignment_reference', 'assignment_date', 'registration_confirmed', 'notes', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn() && isVerified() && isValidId(assignmentId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /reorientations/{reorientationId} {
+      allow get: if isSignedIn() && isValidId(reorientationId) && canReadEst(existing().establishment_id);
+      allow list: if isSignedIn() && canReadEst(existing().establishment_id);
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(reorientationId)
+        && incoming().id == reorientationId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'current_track_series', 'requested_track_series', 'reason_category', 'justification', 'requested_by', 'request_date', 'status', 'commission_feedback', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'establishment_id', 'student_id', 'academic_year_id', 'current_track_series', 'requested_track_series', 'reason_category', 'justification', 'requested_by', 'request_date', 'status', 'commission_feedback', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidReorientation(incoming())
+        && isValidId(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && canWriteEst(incoming().establishment_id)
+        && hasValidServerTimestampsOnCreate(incoming())
+        && academicYearExists(incoming().academic_year_id);
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(reorientationId)
+        && isValidReorientation(incoming())
+        && canWriteEst(incoming().establishment_id)
+        && studentEstId(incoming().student_id) == incoming().establishment_id
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && incoming().student_id == existing().student_id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['establishment_id', 'academic_year_id', 'current_track_series', 'requested_track_series', 'reason_category', 'justification', 'requested_by', 'request_date', 'status', 'commission_feedback', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn() && isVerified() && isValidId(reorientationId) && canWriteEst(existing().establishment_id);
+    }
+
+    match /occupations/{occupationId} {
+      allow get: if isSignedIn() && isValidId(occupationId) && existing().owner_id == request.auth.uid;
+      allow list: if isSignedIn() && existing().owner_id == request.auth.uid;
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(occupationId)
+        && incoming().id == occupationId
+        && incoming().keys().hasAll(['id', 'owner_id', 'title', 'sector', 'description', 'required_level', 'recommended_series', 'key_skills', 'outlook_ci', 'salary_range_fcfa', 'is_priority_sector', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'title', 'sector', 'description', 'required_level', 'recommended_series', 'key_skills', 'outlook_ci', 'salary_range_fcfa', 'is_priority_sector', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidOccupation(incoming())
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(occupationId)
+        && isValidOccupation(incoming())
+        && existing().owner_id == request.auth.uid
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'sector', 'description', 'required_level', 'recommended_series', 'key_skills', 'outlook_ci', 'salary_range_fcfa', 'is_priority_sector', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(occupationId) && existing().owner_id == request.auth.uid;
+    }
+
+    match /training_programs/{programId} {
+      allow get: if isSignedIn() && isValidId(programId) && existing().owner_id == request.auth.uid;
+      allow list: if isSignedIn() && existing().owner_id == request.auth.uid;
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(programId)
+        && incoming().id == programId
+        && incoming().keys().hasAll(['id', 'owner_id', 'program_name', 'program_type', 'sector', 'institution_name', 'institution_sector', 'city_drena', 'entry_requirements', 'duration_years', 'estimated_cost_fcfa', 'career_outcomes', 'website_or_contact', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'program_name', 'program_type', 'sector', 'institution_name', 'institution_sector', 'city_drena', 'entry_requirements', 'duration_years', 'estimated_cost_fcfa', 'career_outcomes', 'website_or_contact', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidTrainingProgram(incoming())
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(programId)
+        && isValidTrainingProgram(incoming())
+        && existing().owner_id == request.auth.uid
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['program_name', 'program_type', 'sector', 'institution_name', 'institution_sector', 'city_drena', 'entry_requirements', 'duration_years', 'estimated_cost_fcfa', 'career_outcomes', 'website_or_contact', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(programId) && existing().owner_id == request.auth.uid;
+    }
+
+    match /activities/{activityId} {
+      allow get: if isSignedIn()
+        && isValidId(activityId)
+        && ((existing().establishment_id == null && (existing().owner_id == request.auth.uid || isBootstrapAdmin() || hasAdminPerm('supervision_nationale')))
+            || (existing().establishment_id != null && canReadEst(existing().establishment_id)));
+      allow list: if isSignedIn()
+        && ((existing().establishment_id == null && (existing().owner_id == request.auth.uid || isBootstrapAdmin() || hasAdminPerm('supervision_nationale')))
+            || (existing().establishment_id != null && canReadEst(existing().establishment_id)));
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(activityId)
+        && incoming().id == activityId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'academic_year_id', 'establishment_id', 'activity_type', 'title', 'activity_date', 'start_time', 'duration_minutes', 'location', 'target_audience', 'participants_count', 'girls_count', 'boys_count', 'objectives', 'summary', 'outcomes', 'recommendations', 'status', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'academic_year_id', 'establishment_id', 'activity_type', 'title', 'activity_date', 'start_time', 'duration_minutes', 'location', 'target_audience', 'participants_count', 'girls_count', 'boys_count', 'objectives', 'summary', 'outcomes', 'recommendations', 'status', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidActivity(incoming())
+        && hasValidServerTimestampsOnCreate(incoming())
+        && academicYearExists(incoming().academic_year_id)
+        && ((incoming().establishment_id == null && (hasActiveAuthz() || isNationalAdmin()))
+            || (incoming().establishment_id != null && canWriteEst(incoming().establishment_id)));
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(activityId)
+        && isValidActivity(incoming())
+        && ((existing().establishment_id == null && (existing().owner_id == request.auth.uid || hasAdminPerm('edition_donnees')))
+            || (existing().establishment_id != null && canWriteEst(existing().establishment_id)))
+        && (incoming().establishment_id == null || canWriteEst(incoming().establishment_id))
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['academic_year_id', 'establishment_id', 'activity_type', 'title', 'activity_date', 'start_time', 'duration_minutes', 'location', 'target_audience', 'participants_count', 'girls_count', 'boys_count', 'objectives', 'summary', 'outcomes', 'recommendations', 'status', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn()
+        && isVerified()
+        && isValidId(activityId)
+        && ((existing().establishment_id == null && (existing().owner_id == request.auth.uid || hasAdminPerm('edition_donnees')))
+            || (existing().establishment_id != null && canWriteEst(existing().establishment_id)));
+    }
+
+    match /reports/{reportId} {
+      allow get: if isSignedIn()
+        && isValidId(reportId)
+        && ((existing().establishment_id == null && (existing().owner_id == request.auth.uid || isBootstrapAdmin() || hasAdminPerm('supervision_nationale')))
+            || (existing().establishment_id != null && canReadEst(existing().establishment_id)));
+      allow list: if isSignedIn()
+        && ((existing().establishment_id == null && (existing().owner_id == request.auth.uid || isBootstrapAdmin() || hasAdminPerm('supervision_nationale')))
+            || (existing().establishment_id != null && canReadEst(existing().establishment_id)));
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(reportId)
+        && incoming().id == reportId
+        && incoming().owner_id == request.auth.uid
+        && incoming().keys().hasAll(['id', 'owner_id', 'academic_year_id', 'establishment_id', 'report_type', 'template_id', 'title', 'period_label', 'reference_number', 'status', 'header_json', 'sections_json', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'academic_year_id', 'establishment_id', 'report_type', 'template_id', 'title', 'period_label', 'reference_number', 'status', 'header_json', 'sections_json', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidReport(incoming())
+        && hasValidServerTimestampsOnCreate(incoming())
+        && academicYearExists(incoming().academic_year_id)
+        && ((incoming().establishment_id == null && (hasActiveAuthz() || isNationalAdmin()))
+            || (incoming().establishment_id != null && canWriteEst(incoming().establishment_id)));
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(reportId)
+        && isValidReport(incoming())
+        && ((existing().establishment_id == null && (existing().owner_id == request.auth.uid || hasAdminPerm('edition_donnees')))
+            || (existing().establishment_id != null && canWriteEst(existing().establishment_id)))
+        && (incoming().establishment_id == null || canWriteEst(incoming().establishment_id))
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['academic_year_id', 'establishment_id', 'report_type', 'template_id', 'title', 'period_label', 'reference_number', 'status', 'header_json', 'sections_json', 'updated_at', 'deleted_at', 'server_updated_at'])
+        && (incoming().academic_year_id == existing().academic_year_id || academicYearExists(incoming().academic_year_id));
+      allow delete: if isSignedIn()
+        && isVerified()
+        && isValidId(reportId)
+        && ((existing().establishment_id == null && (existing().owner_id == request.auth.uid || hasAdminPerm('edition_donnees')))
+            || (existing().establishment_id != null && canWriteEst(existing().establishment_id)));
+    }
+
+    match /report_templates/{templateId} {
+      allow get: if isSignedIn() && isValidId(templateId) && existing().owner_id == request.auth.uid;
+      allow list: if isSignedIn() && existing().owner_id == request.auth.uid;
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(templateId)
+        && incoming().id == templateId
+        && incoming().keys().hasAll(['id', 'owner_id', 'base_report_type', 'name', 'description', 'default_title', 'default_period', 'sections_outline_json', 'default_header_note', 'is_favorite', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'base_report_type', 'name', 'description', 'default_title', 'default_period', 'sections_outline_json', 'default_header_note', 'is_favorite', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidReportTemplate(incoming())
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(templateId)
+        && isValidReportTemplate(incoming())
+        && existing().owner_id == request.auth.uid
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['base_report_type', 'name', 'description', 'default_title', 'default_period', 'sections_outline_json', 'default_header_note', 'is_favorite', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(templateId) && existing().owner_id == request.auth.uid;
+    }
+
+    match /documents/{documentId} {
+      allow get: if isSignedIn() && isValidId(documentId) && existing().owner_id == request.auth.uid;
+      allow list: if isSignedIn() && existing().owner_id == request.auth.uid;
+      allow create: if isSignedIn()
+        && isVerified()
+        && isValidId(documentId)
+        && incoming().id == documentId
+        && incoming().keys().hasAll(['id', 'owner_id', 'title', 'reference_code', 'category', 'source_type', 'issuer', 'publication_year', 'file_name', 'file_format', 'file_size_bytes', 'page_count', 'chunk_count', 'summary', 'tags', 'is_indexed', 'has_embeddings', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && incoming().keys().hasOnly(['id', 'owner_id', 'title', 'reference_code', 'category', 'source_type', 'issuer', 'publication_year', 'file_name', 'file_format', 'file_size_bytes', 'page_count', 'chunk_count', 'summary', 'tags', 'is_indexed', 'has_embeddings', 'created_at', 'updated_at', 'deleted_at', 'server_created_at', 'server_updated_at'])
+        && isValidDocument(incoming())
+        && hasValidServerTimestampsOnCreate(incoming());
+      allow update: if isSignedIn()
+        && isVerified()
+        && isValidId(documentId)
+        && isValidDocument(incoming())
+        && existing().owner_id == request.auth.uid
+        && incoming().owner_id == existing().owner_id
+        && incoming().id == existing().id
+        && hasValidServerTimestampsOnUpdate()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'reference_code', 'category', 'source_type', 'issuer', 'publication_year', 'file_name', 'file_format', 'file_size_bytes', 'page_count', 'chunk_count', 'summary', 'tags', 'is_indexed', 'has_embeddings', 'updated_at', 'deleted_at', 'server_updated_at']);
+      allow delete: if isSignedIn() && isVerified() && isValidId(documentId) && existing().owner_id == request.auth.uid;
+    }
+  }
+}

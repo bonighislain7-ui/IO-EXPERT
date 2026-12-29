@@ -1,0 +1,41 @@
+appId: ci.ioexpert.desktop
+productName: IO EXPERT
+copyright: IO EXPERT — Côte d'Ivoire
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - electron/**/*
+  - package.json
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: IO-EXPERT-Setup-${version}.${ext}
+  icon: public/pwa-512x512.png
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: IO EXPERT
+  language: 1036
+  installerLanguages:
+    - fr_FR
+
+mac:
+  target:
+    - dmg
+  category: public.app-category.education
+
+linux:
+  target:
+    - AppImage
+  category: Education

@@ -1,0 +1,645 @@
+{
+  "entities": {
+    "InspectorProfile": {
+      "title": "InspectorProfile",
+      "description": "Profil privé de l'Inspecteur d'Orientation isolé par UID Firebase.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "first_name": { "type": "string", "maxLength": 120 },
+        "last_name": { "type": "string", "maxLength": 120 },
+        "matricule": { "type": "string", "maxLength": 64 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "title": { "type": "string", "maxLength": 120 },
+        "drena": { "type": "string", "maxLength": 120 },
+        "cio_antenna": { "type": "string", "maxLength": 160 },
+        "timezone": { "type": "string", "maxLength": 64 },
+        "currency": { "type": "string", "maxLength": 16 },
+        "avatar_url": { "type": "string", "maxLength": 200000 },
+        "professional_notes": { "type": "string", "maxLength": 10000 },
+        "role": { "type": "string", "enum": ["inspector", "national_admin"] },
+        "onboarding_completed": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "email", "role", "onboarding_completed", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "UserAuthorization": {
+      "title": "UserAuthorization",
+      "description": "Rôle, établissement unique rattaché (pour un inspecteur) et autorisations de supervision nationale.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "user_id": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "display_name": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["inspector", "national_admin"] },
+        "assigned_establishment_ids": { "type": "array", "description": "Au plus 1 établissement pour role='inspector' (règle 1 compte = 1 établissement).", "items": { "type": "string" } },
+        "supervised_drenas": { "type": "array", "items": { "type": "string" } },
+        "permissions": { "type": "array", "items": { "type": "string" } },
+        "can_edit_students": { "type": "boolean" },
+        "is_active": { "type": "boolean" },
+        "granted_by": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "email", "role", "assigned_establishment_ids", "supervised_drenas", "permissions", "can_edit_students", "is_active", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "AcademicYear": {
+      "title": "AcademicYear",
+      "description": "Année scolaire configurable (ex. 2025-2026) propre à l'Inspecteur.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "start_date": { "type": "string", "maxLength": 32 },
+        "end_date": { "type": "string", "maxLength": 32 },
+        "period_type": { "type": "string", "enum": ["trimestres", "semestres"] },
+        "is_active": { "type": "boolean" },
+        "is_archived": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "label", "period_type", "is_active", "is_archived", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "Establishment": {
+      "title": "Establishment",
+      "description": "Établissement scolaire rattaché à une DRENA de Côte d'Ivoire.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "code": { "type": "string", "maxLength": 64 },
+        "drena": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "city": { "type": "string", "maxLength": 120 },
+        "commune": { "type": "string", "maxLength": 120 },
+        "establishment_type": { "type": "string", "enum": ["Lycée Moderne", "Lycée Classique", "Collège Moderne", "Lycée Technique", "Collège Privé", "Lycée Privé", "Centre de Formation Professionnelle", "Autre"] },
+        "sector": { "type": "string", "enum": ["Public", "Privé", "Conventionné"] },
+        "principal_name": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 300 },
+        "capacity": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "name", "drena", "establishment_type", "sector", "capacity", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "SchoolClass": {
+      "title": "SchoolClass",
+      "description": "Classe, niveau, série et effectifs F/G rattachés à un établissement et une année scolaire.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "level": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "series": { "type": "string", "maxLength": 64 },
+        "cycle": { "type": "string", "enum": ["Premier cycle", "Second cycle", "Technique et Professionnel"] },
+        "capacity": { "type": "number" },
+        "boys_count": { "type": "number" },
+        "girls_count": { "type": "number" },
+        "homeroom_teacher": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "establishment_id", "academic_year_id", "name", "level", "cycle", "capacity", "boys_count", "girls_count", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Dossier individuel élève. Les notes santé/accessibilité sont chiffrées côté client (AES-GCM ENC:v1:).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "class_id": { "type": "string", "maxLength": 128 },
+        "academic_year_id": { "type": "string", "maxLength": 128 },
+        "matricule": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "last_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "first_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "gender": { "type": "string", "enum": ["F", "M"] },
+        "birth_date": { "type": "string", "maxLength": 32 },
+        "birth_place": { "type": "string", "maxLength": 160 },
+        "nationality": { "type": "string", "maxLength": 80 },
+        "enrollment_status": { "type": "string", "enum": ["Actif", "Transféré", "Réorienté", "Abandon", "Diplômé"] },
+        "repeating_grade": { "type": "boolean" },
+        "scholarship_holder": { "type": "boolean" },
+        "health_accessibility_notes": { "type": "string", "maxLength": 12000 },
+        "general_notes": { "type": "string", "maxLength": 6000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "establishment_id", "matricule", "last_name", "first_name", "gender", "enrollment_status", "repeating_grade", "scholarship_holder", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "Guardian": {
+      "title": "Guardian",
+      "description": "Responsable légal rattaché à un élève.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "relationship": { "type": "string", "maxLength": 80 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "secondary_phone": { "type": "string", "maxLength": 40 },
+        "email": { "type": "string", "maxLength": 160 },
+        "profession": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "is_primary": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "student_id", "full_name", "is_primary", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "SchoolResult": {
+      "title": "SchoolResult",
+      "description": "Résultat scolaire d'un élève sur une période.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "period_label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "score": { "type": "number" },
+        "general_average": { "type": "number" },
+        "rank_in_class": { "type": "number" },
+        "appreciation": { "type": "string", "maxLength": 500 },
+        "council_observation": { "type": "string", "maxLength": 2000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "student_id", "academic_year_id", "period_label", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "StudentProject": {
+      "title": "StudentProject",
+      "description": "Projet personnel et professionnel d'orientation d'un élève.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "target_sector": { "type": "string", "maxLength": 160 },
+        "target_occupation": { "type": "string", "maxLength": 160 },
+        "target_training": { "type": "string", "maxLength": 200 },
+        "motivations": { "type": "string", "maxLength": 4000 },
+        "strengths": { "type": "string", "maxLength": 4000 },
+        "constraints": { "type": "string", "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["En exploration", "En consolidation", "Validé", "Révisé"] },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "student_id", "title", "status", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "Interview": {
+      "title": "Interview",
+      "description": "Entretien d'orientation (individuel, collectif, parents, téléphonique). Notes confidentielles chiffrées AES-GCM côté client.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "student_id": { "type": "string", "maxLength": 128 },
+        "class_id": { "type": "string", "maxLength": 128 },
+        "interview_type": { "type": "string", "enum": ["Individuel", "Collectif", "Parents", "Téléphonique"] },
+        "interview_date": { "type": "string", "maxLength": 32 },
+        "duration_minutes": { "type": "number" },
+        "theme": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "summary": { "type": "string", "maxLength": 10000 },
+        "confidential_notes": { "type": "string", "maxLength": 24000 },
+        "recommendations": { "type": "string", "maxLength": 6000 },
+        "is_confidential": { "type": "boolean" },
+        "follow_up_required": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Planifié", "Réalisé", "Reporté", "Annulé"] },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "establishment_id", "academic_year_id", "interview_type", "interview_date", "theme", "is_confidential", "follow_up_required", "status", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "InterviewFollowup": {
+      "title": "InterviewFollowup",
+      "description": "Action de suivi liée à un entretien d'orientation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "interview_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "followup_date": { "type": "string", "maxLength": 32 },
+        "action_taken": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "outcome": { "type": "string", "maxLength": 2000 },
+        "next_due_date": { "type": "string", "maxLength": 32 },
+        "is_resolved": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "interview_id", "followup_date", "action_taken", "is_resolved", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "OrientationChoice": {
+      "title": "OrientationChoice",
+      "description": "Vœu d'orientation exprimé par l'élève (distinct des propositions et décisions officielles).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "choice_rank": { "type": "number" },
+        "target_track": { "type": "string", "maxLength": 160 },
+        "target_series_or_program": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "target_establishment_name": { "type": "string", "maxLength": 200 },
+        "student_motivation": { "type": "string", "maxLength": 4000 },
+        "family_opinion": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["Soumis", "Retenu", "Non retenu", "Modifié"] },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "student_id", "academic_year_id", "choice_rank", "target_series_or_program", "status", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "OrientationDecision": {
+      "title": "OrientationDecision",
+      "description": "Recommandation Inspecteur, Proposition Conseil ou Décision officielle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "decision_stage": { "type": "string", "enum": ["Recommandation Inspecteur", "Proposition Conseil", "Décision officielle"] },
+        "proposed_track": { "type": "string", "maxLength": 160 },
+        "proposed_series_or_program": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "decision_type": { "type": "string", "enum": ["Passage / Orientation", "Redoublement", "Réorientation", "Admission filière", "Refus / Recours"] },
+        "decision_status": { "type": "string", "enum": ["En attente", "Validée", "Rejetée", "En recours"] },
+        "rationale": { "type": "string", "maxLength": 4000 },
+        "average_snapshot": { "type": "number" },
+        "authority_reference": { "type": "string", "maxLength": 120 },
+        "decision_date": { "type": "string", "maxLength": 32 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "student_id", "academic_year_id", "decision_stage", "proposed_series_or_program", "decision_type", "decision_status", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Suivi des affectations d'élèves.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "decision_id": { "type": "string", "maxLength": 128 },
+        "assigned_establishment": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "assigned_drena": { "type": "string", "maxLength": 120 },
+        "assigned_track_series": { "type": "string", "maxLength": 200 },
+        "assignment_status": { "type": "string", "enum": ["En attente", "Affecté", "Confirmé", "Refusé / Recours", "Reporté"] },
+        "assignment_reference": { "type": "string", "maxLength": 120 },
+        "assignment_date": { "type": "string", "maxLength": 32 },
+        "registration_confirmed": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 4000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "student_id", "academic_year_id", "assigned_establishment", "assignment_status", "registration_confirmed", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "ReorientationRequest": {
+      "title": "ReorientationRequest",
+      "description": "Demande de réorientation d'un élève.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "student_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "current_track_series": { "type": "string", "maxLength": 200 },
+        "requested_track_series": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "reason_category": { "type": "string", "enum": ["Difficultés académiques", "Changement de projet", "Santé / Social", "Éloignement géographique", "Autre"] },
+        "justification": { "type": "string", "maxLength": 4000 },
+        "requested_by": { "type": "string", "enum": ["Élève / Famille", "Conseil de classe", "Inspecteur"] },
+        "request_date": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["En étude", "Approuvée", "Refusée", "Complément requis"] },
+        "commission_feedback": { "type": "string", "maxLength": 4000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "student_id", "academic_year_id", "requested_track_series", "reason_category", "requested_by", "status", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "Occupation": {
+      "title": "Occupation",
+      "description": "Fiche métier du répertoire d'orientation professionnelle.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sector": { "type": "string", "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "required_level": { "type": "string", "maxLength": 160 },
+        "recommended_series": { "type": "string", "maxLength": 200 },
+        "key_skills": { "type": "string", "maxLength": 2000 },
+        "outlook_ci": { "type": "string", "maxLength": 3000 },
+        "salary_range_fcfa": { "type": "string", "maxLength": 120 },
+        "is_priority_sector": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "title", "is_priority_sector", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "TrainingProgram": {
+      "title": "TrainingProgram",
+      "description": "Filière de formation et établissement d'accueil.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "program_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "program_type": { "type": "string", "enum": ["Secondaire général", "Technique", "Professionnel (CAP/BT)", "BTS / Supérieur", "Licence / Master", "Grande école / Concours"] },
+        "sector": { "type": "string", "maxLength": 120 },
+        "institution_name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "institution_sector": { "type": "string", "enum": ["Public", "Privé", "Conventionné"] },
+        "city_drena": { "type": "string", "maxLength": 160 },
+        "entry_requirements": { "type": "string", "maxLength": 1000 },
+        "duration_years": { "type": "number" },
+        "estimated_cost_fcfa": { "type": "number" },
+        "career_outcomes": { "type": "string", "maxLength": 3000 },
+        "website_or_contact": { "type": "string", "maxLength": 200 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "program_name", "program_type", "institution_name", "institution_sector", "duration_years", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "ProfessionalActivity": {
+      "title": "ProfessionalActivity",
+      "description": "Activité professionnelle de l'Inspecteur d'Orientation (réunion, conférence, journée carrières, intervention...).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "activity_type": { "type": "string", "enum": ["Réunion", "Séance d’information", "Conférence", "Journée carrières", "Intervention en classe", "Atelier projet", "Commission d’orientation", "Visite d’établissement", "Autre"] },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "activity_date": { "type": "string", "maxLength": 32 },
+        "start_time": { "type": "string", "maxLength": 16 },
+        "duration_minutes": { "type": "number" },
+        "location": { "type": "string", "maxLength": 200 },
+        "target_audience": { "type": "string", "maxLength": 200 },
+        "participants_count": { "type": "number" },
+        "girls_count": { "type": "number" },
+        "boys_count": { "type": "number" },
+        "objectives": { "type": "string", "maxLength": 4000 },
+        "summary": { "type": "string", "maxLength": 10000 },
+        "outcomes": { "type": "string", "maxLength": 4000 },
+        "recommendations": { "type": "string", "maxLength": 4000 },
+        "status": { "type": "string", "enum": ["Planifiée", "Réalisée", "Reportée", "Annulée"] },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "academic_year_id", "activity_type", "title", "activity_date", "participants_count", "status", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "GeneratedReport": {
+      "title": "GeneratedReport",
+      "description": "Rapport professionnel généré à partir des données réelles et éditable manuellement.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "academic_year_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "establishment_id": { "type": "string", "maxLength": 128 },
+        "report_type": { "type": "string", "enum": ["rentree", "diagnostic", "entretiens", "suivi_eleves", "activites_info", "journees_carrieres", "orientation", "affectations", "trimestriel", "annuel"] },
+        "template_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "period_label": { "type": "string", "maxLength": 120 },
+        "reference_number": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["Brouillon", "En révision", "Validé", "Archivé"] },
+        "header_json": { "type": "string", "maxLength": 8000 },
+        "sections_json": { "type": "string", "maxLength": 250000 },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "academic_year_id", "report_type", "template_id", "title", "status", "header_json", "sections_json", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "ReportTemplate": {
+      "title": "ReportTemplate",
+      "description": "Modèle personnalisé de rapport professionnel créé par l'Inspecteur.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "base_report_type": { "type": "string", "enum": ["rentree", "diagnostic", "entretiens", "suivi_eleves", "activites_info", "journees_carrieres", "orientation", "affectations", "trimestriel", "annuel"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "default_title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "default_period": { "type": "string", "maxLength": 120 },
+        "sections_outline_json": { "type": "string", "maxLength": 40000 },
+        "default_header_note": { "type": "string", "maxLength": 2000 },
+        "is_favorite": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "base_report_type", "name", "default_title", "sections_outline_json", "is_favorite", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    },
+    "ProfessionalDocument": {
+      "title": "ProfessionalDocument",
+      "description": "Métadonnées de la documentation officielle et des documents PDF/Word importés pour le RAG.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "reference_code": { "type": "string", "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Circulaire / Décret", "Guide d’orientation", "Référentiel métiers", "Procès-verbal / CR", "Statistiques / Étude", "Filières & Écoles", "Autre"] },
+        "source_type": { "type": "string", "enum": ["officiel", "importe", "note_service"] },
+        "issuer": { "type": "string", "maxLength": 200 },
+        "publication_year": { "type": "string", "maxLength": 16 },
+        "file_name": { "type": "string", "maxLength": 240 },
+        "file_format": { "type": "string", "enum": ["pdf", "docx", "txt", "md"] },
+        "file_size_bytes": { "type": "number" },
+        "page_count": { "type": "number" },
+        "chunk_count": { "type": "number" },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "tags": { "type": "string", "maxLength": 400 },
+        "is_indexed": { "type": "boolean" },
+        "has_embeddings": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 40 },
+        "updated_at": { "type": "string", "maxLength": 40 },
+        "deleted_at": { "type": "string", "maxLength": 40 },
+        "server_created_at": { "type": "string", "format": "date-time" },
+        "server_updated_at": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "owner_id", "title", "category", "source_type", "file_format", "file_size_bytes", "page_count", "chunk_count", "is_indexed", "has_embeddings", "created_at", "updated_at", "server_created_at", "server_updated_at"]
+    }
+  },
+  "firestore": {
+    "/profiles/{profileId}": {
+      "schema": { "$ref": "#/entities/InspectorProfile" },
+      "description": "Profil privé de l'utilisateur authentifié (lecture admin nationale autorisée pour affectation)."
+    },
+    "/user_authorizations/{authzId}": {
+      "schema": { "$ref": "#/entities/UserAuthorization" },
+      "description": "Autorisations et établissements affectés (gérés uniquement par l'Administrateur National)."
+    },
+    "/email_authorizations/{emailKey}": {
+      "schema": { "$ref": "#/entities/UserAuthorization" },
+      "description": "Index e-mail normalisé des autorisations pour résolution immédiate à la connexion."
+    },
+    "/academic_years/{yearId}": {
+      "schema": { "$ref": "#/entities/AcademicYear" },
+      "description": "Années scolaires privées isolées par owner_id."
+    },
+    "/establishments/{establishmentId}": {
+      "schema": { "$ref": "#/entities/Establishment" },
+      "description": "Établissements scolaires privés isolés par owner_id."
+    },
+    "/classes/{classId}": {
+      "schema": { "$ref": "#/entities/SchoolClass" },
+      "description": "Classes et niveaux isolés par owner_id."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Dossiers élèves isolés par owner_id (notes sensibles chiffrées côté client)."
+    },
+    "/guardians/{guardianId}": {
+      "schema": { "$ref": "#/entities/Guardian" },
+      "description": "Responsables légaux des élèves isolés par owner_id."
+    },
+    "/school_results/{resultId}": {
+      "schema": { "$ref": "#/entities/SchoolResult" },
+      "description": "Résultats scolaires isolés par owner_id."
+    },
+    "/student_projects/{projectId}": {
+      "schema": { "$ref": "#/entities/StudentProject" },
+      "description": "Projets d'orientation des élèves isolés par owner_id."
+    },
+    "/interviews/{interviewId}": {
+      "schema": { "$ref": "#/entities/Interview" },
+      "description": "Entretiens d'orientation isolés par owner_id (notes confidentielles chiffrées côté client)."
+    },
+    "/interview_followups/{followupId}": {
+      "schema": { "$ref": "#/entities/InterviewFollowup" },
+      "description": "Actions de suivi d'entretien isolées par owner_id."
+    },
+    "/orientation_choices/{choiceId}": {
+      "schema": { "$ref": "#/entities/OrientationChoice" },
+      "description": "Vœux d'orientation des élèves isolés par owner_id."
+    },
+    "/orientation_decisions/{decisionId}": {
+      "schema": { "$ref": "#/entities/OrientationDecision" },
+      "description": "Recommandations, propositions de conseil et décisions officielles isolées par owner_id."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Suivi des affectations d'élèves isolé par owner_id."
+    },
+    "/reorientations/{reorientationId}": {
+      "schema": { "$ref": "#/entities/ReorientationRequest" },
+      "description": "Demandes de réorientation isolées par owner_id."
+    },
+    "/occupations/{occupationId}": {
+      "schema": { "$ref": "#/entities/Occupation" },
+      "description": "Répertoire personnel des métiers isolé par owner_id."
+    },
+    "/training_programs/{programId}": {
+      "schema": { "$ref": "#/entities/TrainingProgram" },
+      "description": "Filières et établissements de formation isolés par owner_id."
+    },
+    "/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/ProfessionalActivity" },
+      "description": "Activités professionnelles isolées par owner_id."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/GeneratedReport" },
+      "description": "Rapports professionnels générés et éditables isolés par owner_id."
+    },
+    "/report_templates/{templateId}": {
+      "schema": { "$ref": "#/entities/ReportTemplate" },
+      "description": "Modèles personnalisés de rapports isolés par owner_id."
+    },
+    "/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/ProfessionalDocument" },
+      "description": "Métadonnées des documents officiels et importés (PDF/Word) isolées par owner_id."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "IO EXPERT",
+  "description": "Application professionnelle PWA hors ligne et cloud pour les Inspecteurs d'Orientation de Côte d'Ivoire.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
